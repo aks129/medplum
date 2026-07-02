@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Copyright Orangebot, Inc. and Medplum contributors
 // SPDX-License-Identifier: Apache-2.0
-import type { WithId } from '@medplum/core';
+import type { Filter, SortRule, WithId } from '@medplum/core';
 import { badRequest, createReference, OperationOutcomeError, Operator, resolveId } from '@medplum/core';
 import type {
   CodeSystem,
@@ -41,19 +41,31 @@ export async function findTerminologyResource<T extends TerminologyResource>(
     options = { ...options, version: options?.version ?? url.slice(versionDelim + 1) };
   }
 
-  const filters = [{ code: 'url', operator: Operator.EQUALS, value: url }];
+  const filters: Filter[] = [
+    { code: 'url', operator: Operator.EQUALS, value: url },
+    // Exclude retired (i.e. deactivated) resources from selection entirely
+    { code: 'status', operator: Operator.NOT_EQUALS, value: 'retired' },
+  ];
   if (options?.version) {
     filters.push({ code: 'version', operator: Operator.EQUALS, value: options.version });
   }
+
+  const sortRules: SortRule[] = [];
+  if (resourceType === 'CodeSystem') {
+    // Prefer more complete content, regardless of version or date: 'complete' sorts ahead of 'example'
+    // (and the other content modes) lexically, so a complete CodeSystem is always preferred over an
+    // example one -- even when the example is newer or has a higher version.
+    sortRules.push({ code: 'content-mode', descending: false });
+  }
+  // Select highest version (by lexical sort -- no version is assumed to be "current")
+  sortRules.push({ code: 'version', descending: true });
+  // Break ties by selecting more recently-updated resource (lexically -- no date is assumed to be current)
+  sortRules.push({ code: 'date', descending: true });
+
   const results = await repo.searchResources<T>({
     resourceType,
     filters,
-    sortRules: [
-      // Select highest version (by lexical sort -- no version is assumed to be "current")
-      { code: 'version', descending: true },
-      // Break ties by selecting more recently-updated resource (lexically -- no date is assumed to be current)
-      { code: 'date', descending: true },
-    ],
+    sortRules,
   });
 
   const systemRepo = repo.getSystemRepo();
